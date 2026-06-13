@@ -35,6 +35,26 @@ def init_db() -> None:
                 note TEXT DEFAULT '',
                 FOREIGN KEY(tool_id) REFERENCES tools(id)
             );
+
+            CREATE TABLE IF NOT EXISTS material_dictionary (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                type TEXT NOT NULL CHECK(type IN ('clay', 'glaze')),
+                name TEXT NOT NULL,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(type, name)
+            );
+
+            CREATE TABLE IF NOT EXISTS kiln_batches (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                batch_no TEXT,
+                clay TEXT,
+                glaze TEXT,
+                temperature REAL,
+                firing_date TEXT,
+                status TEXT NOT NULL DEFAULT 'firing',
+                note TEXT DEFAULT '',
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            );
             """
         )
         conn.commit()
@@ -156,3 +176,103 @@ def open_borrows():
             """
         ).fetchall()
         return jsonify([as_dict(row) for row in rows])
+
+
+@app.post("/materials")
+def create_material():
+    payload = request.get_json(force=True)
+    material_type = payload.get("type")
+    name = payload.get("name")
+    if material_type not in ("clay", "glaze"):
+        return jsonify({"error": "type must be 'clay' or 'glaze'"}), 400
+    if not name or not name.strip():
+        return jsonify({"error": "name is required"}), 400
+    with closing(get_conn()) as conn:
+        try:
+            cursor = conn.execute(
+                "INSERT INTO material_dictionary (type, name) VALUES (?, ?)",
+                (material_type, name.strip()),
+            )
+            conn.commit()
+        except sqlite3.IntegrityError:
+            return jsonify({"error": "material with same type and name already exists"}), 409
+        row = conn.execute(
+            "SELECT * FROM material_dictionary WHERE id = ?", (cursor.lastrowid,)
+        ).fetchone()
+        return jsonify(as_dict(row)), 201
+
+
+@app.get("/materials")
+def list_materials():
+    material_type = request.args.get("type")
+    with closing(get_conn()) as conn:
+        if material_type:
+            if material_type not in ("clay", "glaze"):
+                return jsonify({"error": "type must be 'clay' or 'glaze'"}), 400
+            rows = conn.execute(
+                "SELECT * FROM material_dictionary WHERE type = ? ORDER BY name ASC",
+                (material_type,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM material_dictionary ORDER BY type ASC, name ASC"
+            ).fetchall()
+        return jsonify([as_dict(row) for row in rows])
+
+
+@app.delete("/materials/<int:material_id>")
+def delete_material(material_id: int):
+    with closing(get_conn()) as conn:
+        cursor = conn.execute(
+            "DELETE FROM material_dictionary WHERE id = ?", (material_id,)
+        )
+        if cursor.rowcount == 0:
+            return jsonify({"error": "material not found"}), 404
+        conn.commit()
+        return jsonify({"deleted": material_id})
+
+
+@app.post("/kiln-batches")
+def create_kiln_batch():
+    payload = request.get_json(force=True)
+    with closing(get_conn()) as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO kiln_batches (batch_no, clay, glaze, temperature, firing_date, status, note)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload.get("batch_no"),
+                payload.get("clay"),
+                payload.get("glaze"),
+                payload.get("temperature"),
+                payload.get("firing_date"),
+                payload.get("status", "firing"),
+                payload.get("note", ""),
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM kiln_batches WHERE id = ?", (cursor.lastrowid,)
+        ).fetchone()
+        return jsonify(as_dict(row)), 201
+
+
+@app.get("/kiln-batches")
+def list_kiln_batches():
+    with closing(get_conn()) as conn:
+        rows = conn.execute(
+            "SELECT * FROM kiln_batches ORDER BY id DESC"
+        ).fetchall()
+        return jsonify([as_dict(row) for row in rows])
+
+
+@app.get("/kiln-batches/<int:batch_id>")
+def get_kiln_batch(batch_id: int):
+    with closing(get_conn()) as conn:
+        row = conn.execute(
+            "SELECT * FROM kiln_batches WHERE id = ?", (batch_id,)
+        ).fetchone()
+        if row is None:
+            return jsonify({"error": "batch not found"}), 404
+        return jsonify(as_dict(row))
